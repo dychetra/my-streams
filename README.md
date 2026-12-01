@@ -42,9 +42,11 @@ If a station only offers `http://`, look for its https address on the station's 
 ## YouTube videos
 
 Paste a YouTube link with **+ Add** (`youtube.com/watch?v=…`, `youtu.be/…`, `youtube.com/live/…`,
-`/shorts/…`). It plays in YouTube's official embedded player at the top of the screen, and the
+`/shorts/…`) or a playlist link (`youtube.com/playlist?list=…`). It plays in YouTube's official embedded player at the top of the screen, and the
 YouTube thumbnail becomes its picture. Live YouTube broadcasts work the same way: use the link
-of the live video itself (channel pages like `youtube.com/@name` are not accepted).
+of the live video itself. The YouTube home page, channel pages (`youtube.com/@name`) and searches
+are not videos, so the app refuses them. In the YouTube app: open the video → **Share** → **Copy link**.
+You can type addresses without `https://`; the app adds it.
 
 Limits set by YouTube and Apple:
 
