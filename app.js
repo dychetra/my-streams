@@ -1,0 +1,552 @@
+/* My Streams: a personal audio stream player that runs as an iPhone home-screen app.
+   Plain JavaScript, no build step. Each numbered section explains what it does. */
+
+// ---------- 1. Page elements and settings ----------
+const $ = (id) => document.getElementById(id);
+const audio = $('audio');
+const listEl = $('list');
+
+const STORE_KEY = 'myStreams.list.v1';   // where your edited list is saved on the phone
+const LAST_KEY = 'myStreams.last.v1';    // the stream you played last
+// hls.js is only downloaded on browsers without built-in HLS (desktop Chrome/Edge).
+// iPhone Safari plays .m3u8 natively, so the phone never needs it.
+const HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+const MAX_RETRIES = 8;        // reconnect attempts before giving up
+const STALE_AFTER_MS = 30000; // after a pause this long, reconnect so you hear "live", not old audio
+
+// ---------- 2. App state ----------
+let streams = [];        // [{ name, url, artwork }]
+let current = -1;        // index of the selected stream
+let wantPlaying = false; // what YOU asked for (the audio element may disagree while it buffers)
+let switching = false;   // true while we are loading a new source (ignore its side-effects)
+let hls = null;          // hls.js instance, desktop only
+let retryCount = 0;
+let retryTimer = null;
+let stallTimer = null;
+let pausedAt = 0;
+let yt = null;           // YouTube player, while a YouTube item is open
+let ytApiPromise = null; // YouTube's player script, loaded the first time it is needed
+
+// ---------- 3. Load and save the stream list ----------
+// Your edits live on the phone (localStorage). If you have never edited,
+// the default list comes from streams.json on the server.
+async function loadStreams() {
+  const saved = localStorage.getItem(STORE_KEY);
+  if (saved) {
+    try { streams = cleanList(JSON.parse(saved)); return; } catch { /* fall through to defaults */ }
+  }
+  try {
+    const res = await fetch('streams.json', { cache: 'no-store' });
+    streams = cleanList(await res.json());
+  } catch {
+    streams = [];
+  }
+}
+
+function saveStreams() {
+  localStorage.setItem(STORE_KEY, JSON.stringify(streams));
+}
+
+// Keeps only well-formed entries, whether from the default file or a restored backup.
+function cleanList(data) {
+  if (!Array.isArray(data)) throw new Error('The file must contain a list of streams.');
+  return data
+    .filter((s) => s && typeof s.url === 'string' && s.url.trim())
+    .map((s) => ({
+      name: String(s.name || s.url).trim().slice(0, 80),
+      url: s.url.trim(),
+      artwork: typeof s.artwork === 'string' ? s.artwork.trim() : '',
+    }));
+}
+
+// ---------- 4. Draw the screen ----------
+function streamType(url) {
+  if (youTubeId(url)) return 'YouTube video';
+  const path = url.toLowerCase().split('?')[0];
+  if (path.endsWith('.m3u8')) return 'HLS';
+  if (path.endsWith('.mp3')) return 'MP3';
+  if (path.endsWith('.aac') || path.endsWith('.m4a')) return 'AAC';
+  return 'Stream';
+}
+
+function render() {
+  // The list: one row per stream, plus an Edit button.
+  // textContent (not innerHTML) so a stream name can never inject code.
+  listEl.replaceChildren();
+  $('empty').hidden = streams.length > 0;
+  streams.forEach((s, i) => {
+    const li = document.createElement('li');
+    if (i === current) li.className = 'active';
+
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'row';
+    row.addEventListener('click', () => (i === current && wantPlaying ? pause() : playStream(i)));
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = s.name;
+    const kind = document.createElement('span');
+    kind.className = 'kind';
+    kind.textContent = streamType(s.url) + (i === current && wantPlaying ? ' · playing' : '');
+    row.append(name, kind);
+
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'edit';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openEditor(i));
+
+    li.append(row, edit);
+    listEl.append(li);
+  });
+
+  // The player bar.
+  const s = streams[current];
+  $('npTitle').textContent = s ? s.name : 'Nothing playing';
+  const art = artworkFor(s) || 'icons/icon-192.png';
+  if ($('npArt').getAttribute('src') !== art) $('npArt').setAttribute('src', art);
+  $('btnPlay').innerHTML = wantPlaying ? '&#10074;&#10074;' : '&#9654;&#xFE0E;';
+
+  // Tell iOS (lock screen, CarPlay Now Playing) whether we are playing.
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = wantPlaying ? 'playing' : 'paused';
+}
+
+function setStatus(text) { $('npStatus').textContent = text; }
+
+// Picture for a stream: your own picture if set, else the YouTube thumbnail, else none.
+function artworkFor(s) {
+  if (!s) return '';
+  if (s.artwork) return s.artwork;
+  const id = youTubeId(s.url);
+  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '';
+}
+
+// ---------- 5. Connect the audio element to a stream ----------
+const isHls = (url) => /\.m3u8(\?|$)/i.test(url);
+const hasNativeHls = () => audio.canPlayType('application/vnd.apple.mpegurl') !== '';
+
+function loadHlsJs() {
+  if (window.Hls) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const tag = document.createElement('script');
+    tag.src = HLS_JS_URL;
+    tag.onload = ok;
+    tag.onerror = () => fail(new Error('Could not load the HLS helper'));
+    document.head.append(tag);
+  });
+}
+
+// Returns null when ready at once (MP3/AAC, or HLS on iPhone), so play() runs straight
+// from the tap. iOS only allows audio to start from a tap. Returns a Promise only
+// when the desktop HLS helper has to download first.
+// Disconnects the audio element from whatever it was playing.
+function releaseAudio() {
+  switching = true;
+  clearTimers();
+  if (hls) { hls.destroy(); hls = null; }
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+}
+
+function attachSource(url) {
+  releaseAudio();
+
+  if (isHls(url) && !hasNativeHls()) {
+    return loadHlsJs().then(() => {
+      if (!window.Hls.isSupported()) throw new Error('This browser cannot play HLS');
+      hls = new window.Hls({ liveDurationInfinity: true });
+      hls.on(window.Hls.Events.ERROR, (_e, data) => { if (data.fatal) scheduleReconnect('Stream error'); });
+      hls.loadSource(url);
+      hls.attachMedia(audio);
+    });
+  }
+  audio.src = url;
+  return null;
+}
+
+// ---------- 6. Play, pause, stop, next, previous ----------
+async function playStream(i) {
+  if (!streams[i]) return;
+  current = i;
+  localStorage.setItem(LAST_KEY, String(i));
+  wantPlaying = true;
+  retryCount = 0;
+  setStatus('Connecting…');
+  render();
+  updateMediaSession();
+
+  // YouTube items open in the video panel; everything else plays as audio.
+  const videoId = youTubeId(streams[i].url);
+  if (videoId) {
+    releaseAudio();
+    openYouTube(videoId);
+    return;
+  }
+  closeYouTube();
+  try {
+    const wait = attachSource(streams[i].url);
+    if (wait) await wait;
+    await audio.play();
+  } catch (err) {
+    handlePlayError(err);
+  }
+}
+
+function pause() {
+  if (yt) { yt.pauseVideo(); return; } // YouTube reports back through onYouTubeState
+  wantPlaying = false;
+  clearTimers();
+  audio.pause();
+  pausedAt = Date.now();
+  setStatus('Paused');
+  render();
+}
+
+async function resume() {
+  if (current < 0) { if (streams.length) playStream(0); return; }
+  if (youTubeId(streams[current].url)) {
+    if (yt) yt.playVideo(); else playStream(current);
+    return;
+  }
+  // A live stream that sat paused has old audio in its buffer: reconnect to get "now".
+  const nothingLoaded = !audio.getAttribute('src') && !hls;
+  if (nothingLoaded || Date.now() - pausedAt > STALE_AFTER_MS) { playStream(current); return; }
+  wantPlaying = true;
+  retryCount = 0;
+  render();
+  try { await audio.play(); } catch (err) { handlePlayError(err); }
+}
+
+function stop() {
+  wantPlaying = false;
+  closeYouTube();
+  releaseAudio();
+  setStatus('Stopped');
+  render();
+}
+
+const togglePlay = () => (wantPlaying ? pause() : resume());
+const next = () => { if (streams.length) playStream((current + 1) % streams.length); };
+const prev = () => { if (streams.length) playStream((current - 1 + streams.length) % streams.length); };
+
+function handlePlayError(err) {
+  if (err && err.name === 'AbortError') return; // a newer stream replaced this one: harmless
+  if (err && err.name === 'NotAllowedError') {
+    // iOS refused to start audio without a tap (e.g. after a long interruption).
+    wantPlaying = false;
+    setStatus('Tap ▶ to start');
+    render();
+    return;
+  }
+  scheduleReconnect((err && err.message) || 'Could not start');
+}
+
+// ---------- 7. Keep the stream alive: reconnect on drops ----------
+// Waits 1, 2, 4, 8, 16, then 30 seconds between tries, so a tunnel or dead zone
+// does not hammer the server, and stops after MAX_RETRIES.
+function scheduleReconnect(reason) {
+  if (!wantPlaying || current < 0 || retryTimer || yt) return;
+  clearTimeout(stallTimer); stallTimer = null;
+  if (retryCount >= MAX_RETRIES) {
+    wantPlaying = false;
+    setStatus(`${reason}. Gave up after ${MAX_RETRIES} tries. Tap ▶ to try again.`);
+    render();
+    return;
+  }
+  const delay = Math.min(30, 2 ** retryCount) * 1000;
+  retryCount++;
+  setStatus(`${reason}. Retrying in ${delay / 1000}s (${retryCount}/${MAX_RETRIES})`);
+  retryTimer = setTimeout(async () => {
+    retryTimer = null;
+    try {
+      const wait = attachSource(streams[current].url);
+      if (wait) await wait;
+      await audio.play();
+    } catch (err) {
+      handlePlayError(err);
+    }
+  }, delay);
+}
+
+// If buffering lasts more than 15 seconds, treat the connection as dead and reconnect.
+function armStallWatchdog() {
+  if (stallTimer) return;
+  stallTimer = setTimeout(() => {
+    stallTimer = null;
+    if (wantPlaying && audio.readyState < 3) scheduleReconnect('Signal lost');
+  }, 15000);
+}
+
+function clearTimers() {
+  clearTimeout(retryTimer); retryTimer = null;
+  clearTimeout(stallTimer); stallTimer = null;
+}
+
+// ---------- 8. Listen to what the audio element reports ----------
+audio.addEventListener('playing', () => {
+  switching = false;
+  clearTimers();
+  retryCount = 0;
+  setStatus('Live');
+  render();
+});
+audio.addEventListener('waiting', () => { if (wantPlaying) { setStatus('Buffering…'); armStallWatchdog(); } });
+audio.addEventListener('stalled', () => { if (wantPlaying) armStallWatchdog(); });
+audio.addEventListener('error', () => {
+  if (!audio.getAttribute('src')) return; // we cleared the source on purpose
+  switching = false;
+  scheduleReconnect('Stream error');
+});
+audio.addEventListener('ended', () => scheduleReconnect('Stream ended')); // live streams should not end
+audio.addEventListener('pause', () => {
+  // A pause we did not ask for = phone call, Siri, another app's audio,
+  // or headphones/Bluetooth disconnected. Show it, and let ▶ (or the steering wheel) resume.
+  // Browsers also fire "pause" after a stream error; that case is handled by the reconnect logic.
+  if (switching || !wantPlaying || audio.error || retryTimer) return;
+  wantPlaying = false;
+  pausedAt = Date.now();
+  clearTimers();
+  setStatus('Paused (interrupted)');
+  render();
+});
+
+// ---------- 9. YouTube videos (official embedded player) ----------
+// Uses YouTube's own player, the way YouTube allows other apps to show its videos.
+// Limits set by YouTube and Apple: video plays only while this app is on screen
+// (it stops when the phone locks), and CarPlay never shows video.
+
+// Finds the 11-character video ID in the usual YouTube link formats:
+// youtube.com/watch?v=ID, youtu.be/ID, youtube.com/live/ID, /shorts/ID, /embed/ID
+function youTubeId(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m|music)\./, '');
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.split('/')[1];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else {
+      const m = u.pathname.match(/^\/(live|shorts|embed)\/([^/?]+)/);
+      if (m) id = m[2];
+    }
+  }
+  return id && /^[\w-]{11}$/.test(id) ? id : null;
+}
+
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (!ytApiPromise) {
+    ytApiPromise = new Promise((ok, fail) => {
+      window.onYouTubeIframeAPIReady = ok; // YouTube's script calls this when ready
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.onerror = () => { ytApiPromise = null; fail(new Error('Could not reach YouTube')); };
+      document.head.append(tag);
+    });
+  }
+  return ytApiPromise;
+}
+
+async function openYouTube(videoId) {
+  $('videoBox').hidden = false;
+  setStatus('Loading YouTube…');
+  try {
+    await loadYouTubeApi();
+  } catch (err) {
+    wantPlaying = false;
+    setStatus(err.message);
+    render();
+    return;
+  }
+  // You may have tapped something else while YouTube was loading.
+  if (youTubeId((streams[current] || {}).url || '') !== videoId) return;
+
+  if (yt) { yt.loadVideoById(videoId); return; }
+  yt = new window.YT.Player('ytPlayer', {
+    width: '100%',
+    height: '100%',
+    videoId,
+    playerVars: { playsinline: 1, autoplay: 1, rel: 0 },
+    events: { onStateChange: onYouTubeState, onError: onYouTubeError },
+  });
+}
+
+function closeYouTube() {
+  if (yt) { yt.destroy(); yt = null; } // destroy() puts the empty placeholder back
+  $('videoBox').hidden = true;
+}
+
+// YouTube tells us what its player is doing; mirror it in our player bar.
+function onYouTubeState(e) {
+  const S = window.YT.PlayerState;
+  if (e.data === S.PLAYING) { wantPlaying = true; setStatus('Playing (YouTube, keep the app open)'); }
+  else if (e.data === S.PAUSED) { wantPlaying = false; setStatus('Paused'); }
+  else if (e.data === S.BUFFERING) { setStatus('Buffering…'); }
+  else if (e.data === S.ENDED) { wantPlaying = false; setStatus('Video ended'); }
+  else if (e.data === S.CUED || e.data === -1) { setStatus('Tap ▶ on the video to start'); }
+  render();
+}
+
+function onYouTubeError(e) {
+  const reasons = {
+    2: 'This YouTube link is not valid.',
+    5: 'YouTube could not play this video here.',
+    100: 'Video not found, or it is private.',
+    101: 'The owner does not allow this video to play outside YouTube.',
+    150: 'The owner does not allow this video to play outside YouTube.',
+  };
+  wantPlaying = false;
+  setStatus(reasons[e.data] || `YouTube error ${e.data}`);
+  render();
+}
+
+// ---------- 10. Lock screen, CarPlay Now Playing and steering-wheel buttons ----------
+function updateMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const s = streams[current];
+  if (!s) return;
+  const art = artworkFor(s)
+    ? { src: artworkFor(s) }
+    : { src: new URL('icons/icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' };
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: s.name,
+    artist: 'Live stream',
+    album: 'My Streams',
+    artwork: [art],
+  });
+}
+
+function setupMediaKeys() {
+  if (!('mediaSession' in navigator)) return;
+  const set = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* not supported */ } };
+  set('play', () => resume());
+  set('pause', () => pause());
+  set('stop', () => stop());
+  // Next/previous = switch station. Setting these also makes iOS show skip
+  // buttons instead of "jump 15 seconds", which make no sense on a live stream.
+  set('nexttrack', () => next());
+  set('previoustrack', () => prev());
+  set('seekbackward', null);
+  set('seekforward', null);
+  set('seekto', null);
+}
+
+// ---------- 11. Add / edit / delete a stream ----------
+let editingIndex = -1;
+
+function openEditor(i) {
+  editingIndex = i;
+  const s = streams[i] || { name: '', url: '', artwork: '' };
+  $('editTitle').textContent = i < 0 ? 'Add stream' : 'Edit stream';
+  $('fName').value = s.name;
+  $('fUrl').value = s.url;
+  $('fArt').value = s.artwork || '';
+  $('fWarn').textContent = '';
+  $('btnDelete').hidden = i < 0;
+  $('dlgEdit').showModal();
+}
+
+// The iPhone blocks http:// audio inside an https:// app, so only https is accepted.
+function checkUrl(text, optional) {
+  if (!text) return optional ? '' : 'Enter the stream address.';
+  let u;
+  try { u = new URL(text); } catch { return 'That is not a valid web address.'; }
+  if (u.protocol === 'http:') return 'Use the https:// version of this address. The iPhone blocks http:// audio inside this app.';
+  if (u.protocol !== 'https:') return 'The address must start with https://';
+  return '';
+}
+
+$('formEdit').addEventListener('submit', (e) => {
+  const action = e.submitter && e.submitter.value;
+  if (action === 'cancel') return;
+
+  if (action === 'delete') {
+    if (!confirm(`Delete "${streams[editingIndex].name}"?`)) { e.preventDefault(); return; }
+    deleteStream(editingIndex);
+    return;
+  }
+
+  const name = $('fName').value.trim();
+  const url = $('fUrl').value.trim();
+  const artwork = $('fArt').value.trim();
+  const problem = checkUrl(url, false) || checkUrl(artwork, true);
+  if (problem) { e.preventDefault(); $('fWarn').textContent = problem; return; }
+
+  const item = { name: (name || url).slice(0, 80), url, artwork };
+  if (editingIndex < 0) streams.push(item);
+  else streams[editingIndex] = item;
+  saveStreams();
+  if (editingIndex === current) updateMediaSession();
+  render();
+});
+
+function deleteStream(i) {
+  if (i === current) { stop(); current = -1; setStatus('Idle'); }
+  else if (i < current) current--;
+  streams.splice(i, 1);
+  saveStreams();
+  localStorage.setItem(LAST_KEY, String(current));
+  render();
+}
+
+// ---------- 12. Back up, restore, reset ----------
+$('btnExport').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(streams, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'my-streams.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+});
+
+$('btnImport').addEventListener('click', () => $('fileImport').click());
+$('fileImport').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const list = cleanList(JSON.parse(await file.text()));
+    if (!confirm(`Replace your list with ${list.length} stream(s) from this file?`)) return;
+    stop();
+    streams = list;
+    current = -1;
+    saveStreams();
+    setStatus('Idle');
+    render();
+    $('dlgMenu').close();
+  } catch (err) {
+    alert('Could not read that file: ' + err.message);
+  }
+});
+
+$('btnReset').addEventListener('click', async () => {
+  if (!confirm('Replace your list with the default list from the server? Your edits will be lost.')) return;
+  stop();
+  localStorage.removeItem(STORE_KEY);
+  localStorage.removeItem(LAST_KEY);
+  current = -1;
+  await loadStreams();
+  setStatus('Idle');
+  render();
+  $('dlgMenu').close();
+});
+
+// ---------- 13. Buttons and start-up ----------
+$('btnPlay').addEventListener('click', togglePlay);
+$('btnNext').addEventListener('click', next);
+$('btnPrev').addEventListener('click', prev);
+$('btnAdd').addEventListener('click', () => openEditor(-1));
+$('btnMenu').addEventListener('click', () => $('dlgMenu').showModal());
+$('btnCloseVideo').addEventListener('click', stop);
+
+(async function start() {
+  setupMediaKeys();
+  await loadStreams();
+  const last = parseInt(localStorage.getItem(LAST_KEY), 10);
+  if (streams[last]) { current = last; updateMediaSession(); }
+  setStatus(current >= 0 ? 'Ready. Tap ▶ to play.' : 'Idle');
+  render();
+  // Register the service worker (works only over https or on localhost).
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

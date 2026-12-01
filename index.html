@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the app use the full iPhone screen, including around the notch -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- These tags make "Add to Home Screen" open the page as a full-screen app, not a Safari tab -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Streams">
+  <meta name="theme-color" content="#0f1115">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <title>My Streams</title>
+</head>
+<body>
+  <!-- Top bar -->
+  <header>
+    <h1>My Streams</h1>
+    <div class="head-buttons">
+      <button id="btnAdd" type="button">+ Add</button>
+      <button id="btnMenu" type="button" aria-label="More options">•••</button>
+    </div>
+  </header>
+
+  <!-- The stream list (filled in by app.js) -->
+  <main>
+    <!-- YouTube video panel: shown only while a YouTube item is selected -->
+    <section id="videoBox" hidden>
+      <div class="video-wrap"><div id="ytPlayer"></div></div>
+      <button id="btnCloseVideo" type="button" class="wide">Close video</button>
+    </section>
+    <ul id="list"></ul>
+    <p id="empty" hidden>No streams yet. Tap <b>+ Add</b> to add one.</p>
+  </main>
+
+  <!-- Player bar fixed at the bottom -->
+  <footer id="player">
+    <div class="np">
+      <img id="npArt" src="icons/icon-192.png" alt="">
+      <div class="np-text">
+        <div id="npTitle">Nothing playing</div>
+        <div id="npStatus">Idle</div>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="btnPrev" type="button" aria-label="Previous stream">&#9198;&#xFE0E;</button>
+      <button id="btnPlay" type="button" aria-label="Play or pause" class="big">&#9654;&#xFE0E;</button>
+      <button id="btnNext" type="button" aria-label="Next stream">&#9197;&#xFE0E;</button>
+    </div>
+  </footer>
+
+  <!-- The one audio element that plays every stream -->
+  <audio id="audio" preload="none" playsinline></audio>
+
+  <!-- Add / edit stream pop-up -->
+  <dialog id="dlgEdit">
+    <form id="formEdit" method="dialog">
+      <h2 id="editTitle">Add stream</h2>
+      <label>Name
+        <input id="fName" type="text" maxlength="80" placeholder="e.g. Morning news">
+      </label>
+      <label>Stream or YouTube address (https://…)
+        <input id="fUrl" type="url" required placeholder="https://example.com/live.m3u8 or a YouTube link" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <label>Picture address (optional)
+        <input id="fArt" type="url" placeholder="https://example.com/logo.png" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <p id="fWarn" class="warn"></p>
+      <div class="dlg-buttons">
+        <button value="delete" id="btnDelete" class="danger" formnovalidate>Delete</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Options pop-up: back up, restore, reset -->
+  <dialog id="dlgMenu">
+    <form method="dialog">
+      <h2>Options</h2>
+      <button type="button" id="btnExport" class="wide">Back up list (download .json)</button>
+      <button type="button" id="btnImport" class="wide">Restore list from .json</button>
+      <input type="file" id="fileImport" accept="application/json,.json" hidden>
+      <button type="button" id="btnReset" class="wide danger">Reset to default list</button>
+      <div class="dlg-buttons"><span class="spacer"></span><button value="close" class="primary">Close</button></div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
