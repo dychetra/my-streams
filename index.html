@@ -65,6 +65,12 @@
       <label>Stream or YouTube address (https://…)
         <input id="fUrl" type="text" inputmode="url" required placeholder="https://example.com/live.m3u8 or a YouTube link" autocapitalize="off" autocorrect="off" spellcheck="false">
       </label>
+      <!-- Helper for YouTube: open YouTube to pick a video, then paste its link back here -->
+      <div class="yt-helper">
+        <a id="lnkFindYt" class="btn-link" href="https://www.youtube.com/" target="_blank" rel="noopener">Find on YouTube</a>
+        <button type="button" id="btnPaste">Paste link</button>
+      </div>
+      <p class="hint">Find on YouTube → open a video → <b>Share</b> → <b>Copy link</b> → come back here → <b>Paste link</b>.</p>
       <label>Picture address (optional)
         <input id="fArt" type="text" inputmode="url" placeholder="https://example.com/logo.png" autocapitalize="off" autocorrect="off" spellcheck="false">
       </label>

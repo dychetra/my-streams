@@ -525,6 +525,37 @@ $('formEdit').addEventListener('submit', (e) => {
   render();
 });
 
+// "Paste link": reads the link you copied in YouTube. iPhone shows a small
+// "Paste" bubble first, which you tap to allow it.
+$('btnPaste').addEventListener('click', async () => {
+  try {
+    const text = (await navigator.clipboard.readText()).trim();
+    if (!text) { $('fWarn').textContent = 'Nothing copied yet. In YouTube tap Share → Copy link first.'; return; }
+    $('fUrl').value = text;
+    linkChanged();
+  } catch {
+    // Clipboard blocked: fall back to normal pasting.
+    $('fUrl').focus();
+    $('fWarn').textContent = 'Tap and hold the address box, then choose Paste.';
+  }
+});
+$('fUrl').addEventListener('change', linkChanged);
+$('fUrl').addEventListener('paste', () => setTimeout(linkChanged, 0));
+
+// When a YouTube link is entered: check it, and fill in the video's title as the name.
+async function linkChanged() {
+  const url = withScheme($('fUrl').value.trim());
+  $('fWarn').textContent = checkUrl(url, false);
+  if (!youTubeTarget(url) || $('fName').value.trim()) return;
+  try {
+    // YouTube's public "oEmbed" service returns a video's title without needing a key.
+    const res = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url));
+    if (!res.ok) return;
+    const info = await res.json();
+    if (info.title && !$('fName').value.trim()) $('fName').value = String(info.title).slice(0, 80);
+  } catch { /* no title: you can type a name yourself */ }
+}
+
 function deleteStream(i) {
   if (i === current) { stop(); current = -1; setStatus('Idle'); }
   else if (i < current) current--;

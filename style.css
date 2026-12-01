@@ -103,6 +103,15 @@ dialog input {
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px;
 }
+/* "Find on YouTube" + "Paste link" row in the Add dialog */
+.yt-helper { display: flex; gap: 8px; margin: -4px 0 6px; }
+.yt-helper > * { flex: 1; text-align: center; }
+.btn-link {
+  display: inline-block; text-decoration: none;
+  color: #fff; background: #c4302b; border: 1px solid #c4302b;
+  border-radius: 10px; padding: 8px 14px;
+}
+.hint { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
 .warn { color: #fbbf24; font-size: 14px; min-height: 1em; margin: 0 0 8px; }
 .dlg-buttons { display: flex; gap: 8px; margin-top: 8px; }
 .spacer { flex: 1; }
