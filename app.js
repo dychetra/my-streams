@@ -61,7 +61,9 @@ function cleanList(data) {
 
 // ---------- 4. Draw the screen ----------
 function streamType(url) {
-  if (youTubeId(url)) return 'YouTube video';
+  const t = youTubeTarget(url);
+  if (t) return t.list ? 'YouTube playlist' : 'YouTube video';
+  if (isYouTubeHost(url)) return 'YouTube page, not playable';
   const path = url.toLowerCase().split('?')[0];
   if (path.endsWith('.m3u8')) return 'HLS';
   if (path.endsWith('.mp3')) return 'MP3';
@@ -177,13 +179,21 @@ async function playStream(i) {
   updateMediaSession();
 
   // YouTube items open in the video panel; everything else plays as audio.
-  const videoId = youTubeId(streams[i].url);
-  if (videoId) {
+  const target = youTubeTarget(streams[i].url);
+  if (target) {
     releaseAudio();
-    openYouTube(videoId);
+    openYouTube(target);
     return;
   }
   closeYouTube();
+  // A YouTube page that is not a video (home page, channel, search) cannot play.
+  if (isYouTubeHost(streams[i].url)) {
+    releaseAudio();
+    wantPlaying = false;
+    setStatus(NOT_A_VIDEO);
+    render();
+    return;
+  }
   try {
     const wait = attachSource(streams[i].url);
     if (wait) await wait;
@@ -205,7 +215,7 @@ function pause() {
 
 async function resume() {
   if (current < 0) { if (streams.length) playStream(0); return; }
-  if (youTubeId(streams[current].url)) {
+  if (isYouTubeHost(streams[current].url)) {
     if (yt) yt.playVideo(); else playStream(current);
     return;
   }
@@ -334,6 +344,27 @@ function youTubeId(url) {
   return id && /^[\w-]{11}$/.test(id) ? id : null;
 }
 
+// Is this any YouTube address at all (even one we cannot play)?
+function isYouTubeHost(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^(www|m|music)\./, '');
+    return ['youtube.com', 'youtu.be', 'youtube-nocookie.com'].includes(host);
+  } catch { return false; }
+}
+
+// What to play for a YouTube link: one video ({ videoId }) or a playlist ({ list }).
+// Returns null for YouTube pages that are neither (home page, channel, search).
+function youTubeTarget(url) {
+  const videoId = youTubeId(url);
+  if (videoId) return { videoId };
+  if (!isYouTubeHost(url)) return null;
+  const list = new URL(url).searchParams.get('list');
+  return list && /^[\w-]{10,}$/.test(list) ? { list } : null;
+}
+const sameTarget = (a, b) => !!a && !!b && a.videoId === b.videoId && a.list === b.list;
+
+const NOT_A_VIDEO = 'This is a YouTube page, not a video. In the YouTube app open the video, tap Share → Copy link, and paste that link.';
+
 function loadYouTubeApi() {
   if (window.YT && window.YT.Player) return Promise.resolve();
   if (!ytApiPromise) {
@@ -348,7 +379,7 @@ function loadYouTubeApi() {
   return ytApiPromise;
 }
 
-async function openYouTube(videoId) {
+async function openYouTube(target) {
   $('videoBox').hidden = false;
   setStatus('Loading YouTube…');
   try {
@@ -360,14 +391,21 @@ async function openYouTube(videoId) {
     return;
   }
   // You may have tapped something else while YouTube was loading.
-  if (youTubeId((streams[current] || {}).url || '') !== videoId) return;
+  if (!sameTarget(youTubeTarget((streams[current] || {}).url || ''), target)) return;
 
-  if (yt) { yt.loadVideoById(videoId); return; }
+  // Player already open: just switch what it plays.
+  if (yt) {
+    if (target.list) yt.loadPlaylist({ listType: 'playlist', list: target.list });
+    else yt.loadVideoById(target.videoId);
+    return;
+  }
+  const playerVars = { playsinline: 1, autoplay: 1, rel: 0 };
+  if (target.list) { playerVars.listType = 'playlist'; playerVars.list = target.list; }
   yt = new window.YT.Player('ytPlayer', {
     width: '100%',
     height: '100%',
-    videoId,
-    playerVars: { playsinline: 1, autoplay: 1, rel: 0 },
+    videoId: target.videoId, // undefined for a playlist, which YouTube then starts from the top
+    playerVars,
     events: { onStateChange: onYouTubeState, onError: onYouTubeError },
   });
 }
@@ -454,7 +492,13 @@ function checkUrl(text, optional) {
   try { u = new URL(text); } catch { return 'That is not a valid web address.'; }
   if (u.protocol === 'http:') return 'Use the https:// version of this address. The iPhone blocks http:// audio inside this app.';
   if (u.protocol !== 'https:') return 'The address must start with https://';
+  if (!optional && isYouTubeHost(text) && !youTubeTarget(text)) return NOT_A_VIDEO;
   return '';
+}
+
+// Adds https:// when you type just "example.com/…"
+function withScheme(text) {
+  return text && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? 'https://' + text : text;
 }
 
 $('formEdit').addEventListener('submit', (e) => {
@@ -468,8 +512,8 @@ $('formEdit').addEventListener('submit', (e) => {
   }
 
   const name = $('fName').value.trim();
-  const url = $('fUrl').value.trim();
-  const artwork = $('fArt').value.trim();
+  const url = withScheme($('fUrl').value.trim());
+  const artwork = withScheme($('fArt').value.trim());
   const problem = checkUrl(url, false) || checkUrl(artwork, true);
   if (problem) { e.preventDefault(); $('fWarn').textContent = problem; return; }
 
