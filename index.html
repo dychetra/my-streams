@@ -28,9 +28,23 @@
   <!-- The stream list (filled in by app.js) -->
   <main>
     <!-- YouTube video panel: shown only while a YouTube item is selected -->
+    <!-- "Play now": paste any YouTube (or stream) link and it plays at once, without saving -->
+    <form id="quickForm" class="quick" autocomplete="off">
+      <input id="qUrl" type="text" inputmode="url" placeholder="Paste a YouTube link to play now" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" id="qPaste">Paste</button>
+      <button type="submit" class="primary">Play</button>
+    </form>
+    <p class="quick-foot">
+      <a href="https://www.youtube.com/" target="_blank" rel="noopener">Find a video on YouTube</a> → Share → Copy link → come back → Paste
+    </p>
+    <p id="qWarn" class="warn" hidden></p>
+
     <section id="videoBox" hidden>
       <div class="video-wrap"><div id="ytPlayer"></div></div>
-      <button id="btnCloseVideo" type="button" class="wide">Close video</button>
+      <div class="video-buttons">
+        <button id="btnSaveVideo" type="button">Save to my list</button>
+        <button id="btnCloseVideo" type="button">Close video</button>
+      </div>
     </section>
     <ul id="list"></ul>
     <p id="empty" hidden>No streams yet. Tap <b>+ Add</b> to add one.</p>

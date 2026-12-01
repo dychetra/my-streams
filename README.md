@@ -41,6 +41,11 @@ If a station only offers `http://`, look for its https address on the station's 
 
 ## YouTube videos
 
+**Play now (no saving):** paste any YouTube link in the box at the top and tap **Paste** (paste and play in
+one tap) or **Play**. Switch videos as often as you like. At the end of a video YouTube shows suggestions;
+tapping one plays it in the same player. **Save to my list** keeps whichever video is on screen.
+
+**Saved list:**
 Paste a YouTube link with **+ Add** (`youtube.com/watch?v=…`, `youtu.be/…`, `youtube.com/live/…`,
 `/shorts/…`) or a playlist link (`youtube.com/playlist?list=…`). It plays in YouTube's official embedded player at the top of the screen, and the
 YouTube thumbnail becomes its picture. Live YouTube broadcasts work the same way: use the link

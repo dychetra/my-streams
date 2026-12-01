@@ -26,6 +26,14 @@ let stallTimer = null;
 let pausedAt = 0;
 let yt = null;           // YouTube player, while a YouTube item is open
 let ytApiPromise = null; // YouTube's player script, loaded the first time it is needed
+let ytNow = null;        // { id, title } of the video YouTube is showing right now
+                         // (can differ from the list item if you tapped a suggested video)
+
+// "Play now" items are not in your list. While one plays, `current` is TEMP
+// and the item lives in tempItem. cur() returns whatever is selected either way.
+const TEMP = -2;
+let tempItem = null;
+const cur = () => (current === TEMP ? tempItem : streams[current]);
 
 // ---------- 3. Load and save the stream list ----------
 // Your edits live on the phone (localStorage). If you have never edited,
@@ -102,10 +110,10 @@ function render() {
     listEl.append(li);
   });
 
-  // The player bar.
-  const s = streams[current];
-  $('npTitle').textContent = s ? s.name : 'Nothing playing';
-  const art = artworkFor(s) || 'icons/icon-192.png';
+  // The player bar. For YouTube, show the video actually on screen.
+  const s = cur();
+  $('npTitle').textContent = (yt && ytNow && ytNow.title) || (s ? s.name : 'Nothing playing');
+  const art = (yt && ytNow ? thumbFor(ytNow.id) : artworkFor(s)) || 'icons/icon-192.png';
   if ($('npArt').getAttribute('src') !== art) $('npArt').setAttribute('src', art);
   $('btnPlay').innerHTML = wantPlaying ? '&#10074;&#10074;' : '&#9654;&#xFE0E;';
 
@@ -119,9 +127,9 @@ function setStatus(text) { $('npStatus').textContent = text; }
 function artworkFor(s) {
   if (!s) return '';
   if (s.artwork) return s.artwork;
-  const id = youTubeId(s.url);
-  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '';
+  return thumbFor(youTubeId(s.url));
 }
+const thumbFor = (id) => (id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '');
 
 // ---------- 5. Connect the audio element to a stream ----------
 const isHls = (url) => /\.m3u8(\?|$)/i.test(url);
@@ -168,18 +176,37 @@ function attachSource(url) {
 }
 
 // ---------- 6. Play, pause, stop, next, previous ----------
-async function playStream(i) {
+// Play an item from your list.
+function playStream(i) {
   if (!streams[i]) return;
   current = i;
+  tempItem = null;
   localStorage.setItem(LAST_KEY, String(i));
+  startCurrent();
+}
+
+// "Play now": play a link without adding it to your list.
+function playNow(url) {
+  tempItem = { name: 'Loading…', url, artwork: '' };
+  current = TEMP;
+  startCurrent();
+  // Fill in the real title when YouTube tells us (only if this is still playing).
+  const item = tempItem;
+  fetchYouTubeTitle(url).then((title) => {
+    if (tempItem === item) { item.name = title || url; render(); updateMediaSession(); }
+  });
+}
+
+// Start whatever cur() is: YouTube in the video panel, everything else as audio.
+async function startCurrent() {
+  const url = cur().url;
   wantPlaying = true;
   retryCount = 0;
   setStatus('Connecting…');
   render();
   updateMediaSession();
 
-  // YouTube items open in the video panel; everything else plays as audio.
-  const target = youTubeTarget(streams[i].url);
+  const target = youTubeTarget(url);
   if (target) {
     releaseAudio();
     openYouTube(target);
@@ -187,7 +214,7 @@ async function playStream(i) {
   }
   closeYouTube();
   // A YouTube page that is not a video (home page, channel, search) cannot play.
-  if (isYouTubeHost(streams[i].url)) {
+  if (isYouTubeHost(url)) {
     releaseAudio();
     wantPlaying = false;
     setStatus(NOT_A_VIDEO);
@@ -195,7 +222,7 @@ async function playStream(i) {
     return;
   }
   try {
-    const wait = attachSource(streams[i].url);
+    const wait = attachSource(url);
     if (wait) await wait;
     await audio.play();
   } catch (err) {
@@ -214,14 +241,14 @@ function pause() {
 }
 
 async function resume() {
-  if (current < 0) { if (streams.length) playStream(0); return; }
-  if (isYouTubeHost(streams[current].url)) {
-    if (yt) yt.playVideo(); else playStream(current);
+  if (!cur()) { if (streams.length) playStream(0); return; }
+  if (isYouTubeHost(cur().url)) {
+    if (yt) yt.playVideo(); else startCurrent();
     return;
   }
   // A live stream that sat paused has old audio in its buffer: reconnect to get "now".
   const nothingLoaded = !audio.getAttribute('src') && !hls;
-  if (nothingLoaded || Date.now() - pausedAt > STALE_AFTER_MS) { playStream(current); return; }
+  if (nothingLoaded || Date.now() - pausedAt > STALE_AFTER_MS) { startCurrent(); return; }
   wantPlaying = true;
   retryCount = 0;
   render();
@@ -237,8 +264,9 @@ function stop() {
 }
 
 const togglePlay = () => (wantPlaying ? pause() : resume());
-const next = () => { if (streams.length) playStream((current + 1) % streams.length); };
-const prev = () => { if (streams.length) playStream((current - 1 + streams.length) % streams.length); };
+// From a "Play now" item, next goes to the top of your list and previous to the bottom.
+const next = () => { if (streams.length) playStream(current < 0 ? 0 : (current + 1) % streams.length); };
+const prev = () => { if (streams.length) playStream(current < 0 ? streams.length - 1 : (current - 1 + streams.length) % streams.length); };
 
 function handlePlayError(err) {
   if (err && err.name === 'AbortError') return; // a newer stream replaced this one: harmless
@@ -256,7 +284,7 @@ function handlePlayError(err) {
 // Waits 1, 2, 4, 8, 16, then 30 seconds between tries, so a tunnel or dead zone
 // does not hammer the server, and stops after MAX_RETRIES.
 function scheduleReconnect(reason) {
-  if (!wantPlaying || current < 0 || retryTimer || yt) return;
+  if (!wantPlaying || !cur() || retryTimer || yt) return;
   clearTimeout(stallTimer); stallTimer = null;
   if (retryCount >= MAX_RETRIES) {
     wantPlaying = false;
@@ -270,7 +298,7 @@ function scheduleReconnect(reason) {
   retryTimer = setTimeout(async () => {
     retryTimer = null;
     try {
-      const wait = attachSource(streams[current].url);
+      const wait = attachSource(cur().url);
       if (wait) await wait;
       await audio.play();
     } catch (err) {
@@ -391,7 +419,7 @@ async function openYouTube(target) {
     return;
   }
   // You may have tapped something else while YouTube was loading.
-  if (!sameTarget(youTubeTarget((streams[current] || {}).url || ''), target)) return;
+  if (!sameTarget(youTubeTarget((cur() || {}).url || ''), target)) return;
 
   // Player already open: just switch what it plays.
   if (yt) {
@@ -399,7 +427,8 @@ async function openYouTube(target) {
     else yt.loadVideoById(target.videoId);
     return;
   }
-  const playerVars = { playsinline: 1, autoplay: 1, rel: 0 };
+  // rel: 1 = show suggested videos from any channel at the end; tapping one plays it here.
+  const playerVars = { playsinline: 1, autoplay: 1, rel: 1 };
   if (target.list) { playerVars.listType = 'playlist'; playerVars.list = target.list; }
   yt = new window.YT.Player('ytPlayer', {
     width: '100%',
@@ -412,12 +441,44 @@ async function openYouTube(target) {
 
 function closeYouTube() {
   if (yt) { yt.destroy(); yt = null; } // destroy() puts the empty placeholder back
+  ytNow = null;
   $('videoBox').hidden = true;
+}
+
+// Reads which video YouTube is showing (it changes if you tap a suggested video).
+function refreshYtNow() {
+  const d = yt && yt.getVideoData ? yt.getVideoData() : null;
+  if (!d || !d.video_id) return;
+  if (!ytNow || ytNow.id !== d.video_id || (d.title && ytNow.title !== d.title)) {
+    ytNow = { id: d.video_id, title: d.title || '' };
+    updateMediaSession();
+  }
+  const saved = streams.some((s) => youTubeId(s.url) === ytNow.id);
+  $('btnSaveVideo').textContent = saved ? 'Saved ✓' : 'Save to my list';
+  $('btnSaveVideo').disabled = saved;
+}
+
+// "Save to my list": keeps the video on screen right now.
+function saveCurrentVideo() {
+  refreshYtNow();
+  if (!ytNow) return;
+  if (streams.some((s) => youTubeId(s.url) === ytNow.id)) return;
+  streams.push({ name: (ytNow.title || 'YouTube video').slice(0, 80), url: `https://youtu.be/${ytNow.id}`, artwork: '' });
+  saveStreams();
+  // If it was a "Play now" video, it now becomes the selected list item.
+  if (current === TEMP && youTubeId(tempItem.url) === ytNow.id) {
+    current = streams.length - 1;
+    tempItem = null;
+    localStorage.setItem(LAST_KEY, String(current));
+  }
+  refreshYtNow();
+  render();
 }
 
 // YouTube tells us what its player is doing; mirror it in our player bar.
 function onYouTubeState(e) {
   const S = window.YT.PlayerState;
+  refreshYtNow();
   if (e.data === S.PLAYING) { wantPlaying = true; setStatus('Playing (YouTube, keep the app open)'); }
   else if (e.data === S.PAUSED) { wantPlaying = false; setStatus('Paused'); }
   else if (e.data === S.BUFFERING) { setStatus('Buffering…'); }
@@ -442,13 +503,14 @@ function onYouTubeError(e) {
 // ---------- 10. Lock screen, CarPlay Now Playing and steering-wheel buttons ----------
 function updateMediaSession() {
   if (!('mediaSession' in navigator)) return;
-  const s = streams[current];
+  const s = cur();
   if (!s) return;
-  const art = artworkFor(s)
-    ? { src: artworkFor(s) }
+  const pic = (yt && ytNow && thumbFor(ytNow.id)) || artworkFor(s);
+  const art = pic
+    ? { src: pic }
     : { src: new URL('icons/icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' };
   navigator.mediaSession.metadata = new MediaMetadata({
-    title: s.name,
+    title: (yt && ytNow && ytNow.title) || s.name,
     artist: 'Live stream',
     album: 'My Streams',
     artwork: [art],
@@ -547,14 +609,46 @@ async function linkChanged() {
   const url = withScheme($('fUrl').value.trim());
   $('fWarn').textContent = checkUrl(url, false);
   if (!youTubeTarget(url) || $('fName').value.trim()) return;
-  try {
-    // YouTube's public "oEmbed" service returns a video's title without needing a key.
-    const res = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url));
-    if (!res.ok) return;
-    const info = await res.json();
-    if (info.title && !$('fName').value.trim()) $('fName').value = String(info.title).slice(0, 80);
-  } catch { /* no title: you can type a name yourself */ }
+  const title = await fetchYouTubeTitle(url);
+  if (title && !$('fName').value.trim()) $('fName').value = title;
 }
+
+// YouTube's public "oEmbed" service returns a video's title without needing a key.
+// Returns '' if it cannot (not YouTube, offline, private video).
+async function fetchYouTubeTitle(url) {
+  if (!youTubeTarget(url)) return '';
+  try {
+    const res = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url));
+    if (!res.ok) return '';
+    const info = await res.json();
+    return info.title ? String(info.title).slice(0, 80) : '';
+  } catch { return ''; }
+}
+
+// ---------- "Play now" bar ----------
+function quickPlay() {
+  const url = withScheme($('qUrl').value.trim());
+  const problem = checkUrl(url, false);
+  $('qWarn').textContent = problem;
+  $('qWarn').hidden = !problem;
+  if (problem) return;
+  $('qUrl').value = '';
+  $('qUrl').blur(); // hide the keyboard so you can see the video
+  playNow(url);
+}
+$('quickForm').addEventListener('submit', (e) => { e.preventDefault(); quickPlay(); });
+$('qPaste').addEventListener('click', async () => {
+  try {
+    const text = (await navigator.clipboard.readText()).trim();
+    if (!text) { $('qWarn').textContent = 'Nothing copied yet. In YouTube tap Share → Copy link first.'; $('qWarn').hidden = false; return; }
+    $('qUrl').value = text;
+    quickPlay(); // paste and play in one tap
+  } catch {
+    $('qUrl').focus();
+    $('qWarn').textContent = 'Tap and hold the box, choose Paste, then tap Play.';
+    $('qWarn').hidden = false;
+  }
+});
 
 function deleteStream(i) {
   if (i === current) { stop(); current = -1; setStatus('Idle'); }
@@ -614,6 +708,7 @@ $('btnPrev').addEventListener('click', prev);
 $('btnAdd').addEventListener('click', () => openEditor(-1));
 $('btnMenu').addEventListener('click', () => $('dlgMenu').showModal());
 $('btnCloseVideo').addEventListener('click', stop);
+$('btnSaveVideo').addEventListener('click', saveCurrentVideo);
 
 (async function start() {
   setupMediaKeys();
