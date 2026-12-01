@@ -83,6 +83,25 @@ main { padding: 8px 12px calc(150px + var(--safe-bottom)); }
 .quick-foot { font-size: 13px; color: var(--muted); margin: 6px auto 4px; max-width: 560px; }
 .quick-foot a { color: #ff6b66; }
 #qWarn { max-width: 560px; margin: 4px auto; }
+.live { display: inline-flex; align-items: center; gap: 4px; }
+dialog hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0 12px; }
+
+/* ---- Search results ---- */
+#results { max-width: 560px; margin: 8px auto; }
+.results-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 14px; }
+#resultsList { list-style: none; margin: 6px 0; padding: 0; }
+#resultsList li { display: flex; gap: 6px; margin: 6px 0; }
+#resultsList .res {
+  flex: 1; min-width: 0;
+  display: flex; gap: 10px; align-items: center; text-align: left; padding: 6px;
+}
+#resultsList img { width: 96px; height: 54px; object-fit: cover; border-radius: 6px; flex: none; background: #000; }
+#resultsList .res-text { min-width: 0; }
+#resultsList .res-title { font-size: 15px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#resultsList .res-channel { font-size: 12px; color: var(--muted); }
+#resultsList .res-live { color: #ff6b66; font-weight: 700; }
+#resultsList .res-save { width: 48px; padding: 0; font-size: 20px; }
+#resultsList .msg { color: var(--muted); font-size: 14px; display: block; }
 
 /* ---- Player bar ---- */
 #player {

@@ -186,10 +186,12 @@ function playStream(i) {
 }
 
 // "Play now": play a link without adding it to your list.
-function playNow(url) {
-  tempItem = { name: 'Loading…', url, artwork: '' };
+// knownTitle is passed when we already have it (from search results).
+function playNow(url, knownTitle) {
+  tempItem = { name: knownTitle || 'Loading…', url, artwork: '' };
   current = TEMP;
   startCurrent();
+  if (knownTitle) return;
   // Fill in the real title when YouTube tells us (only if this is still playing).
   const item = tempItem;
   fetchYouTubeTitle(url).then((title) => {
@@ -625,29 +627,188 @@ async function fetchYouTubeTitle(url) {
   } catch { return ''; }
 }
 
-// ---------- "Play now" bar ----------
-function quickPlay() {
-  const url = withScheme($('qUrl').value.trim());
+// ---------- Top box: search YouTube, or play a pasted link ----------
+function showQuickWarn(text) { $('qWarn').textContent = text; $('qWarn').hidden = !text; }
+
+// A link has no spaces and looks like "something.xx/…" (or starts with http).
+const looksLikeLink = (t) => /^https?:\/\//i.test(t) || (!/\s/.test(t) && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(t));
+
+function quickGo() {
+  const text = $('qUrl').value.trim();
+  showQuickWarn('');
+  if (!text) return;
+  $('qUrl').blur(); // hide the keyboard so you can see the screen
+  if (!looksLikeLink(text)) { searchYouTube(text, false); return; }
+  const url = withScheme(text);
   const problem = checkUrl(url, false);
-  $('qWarn').textContent = problem;
-  $('qWarn').hidden = !problem;
-  if (problem) return;
+  if (problem) { showQuickWarn(problem); return; }
   $('qUrl').value = '';
-  $('qUrl').blur(); // hide the keyboard so you can see the video
   playNow(url);
 }
-$('quickForm').addEventListener('submit', (e) => { e.preventDefault(); quickPlay(); });
+$('quickForm').addEventListener('submit', (e) => { e.preventDefault(); quickGo(); });
 $('qPaste').addEventListener('click', async () => {
   try {
     const text = (await navigator.clipboard.readText()).trim();
-    if (!text) { $('qWarn').textContent = 'Nothing copied yet. In YouTube tap Share → Copy link first.'; $('qWarn').hidden = false; return; }
+    if (!text) { showQuickWarn('Nothing copied yet. In YouTube tap Share → Copy link first.'); return; }
     $('qUrl').value = text;
-    quickPlay(); // paste and play in one tap
+    quickGo(); // paste and go in one tap
   } catch {
     $('qUrl').focus();
-    $('qWarn').textContent = 'Tap and hold the box, choose Paste, then tap Play.';
-    $('qWarn').hidden = false;
+    showQuickWarn('Tap and hold the box, choose Paste, then tap Go.');
   }
+});
+// Ticking "Live now only" repeats the last search with the filter.
+$('qLive').addEventListener('change', () => { if (search.q) searchYouTube(search.q, false); });
+
+// ---------- YouTube search (YouTube Data API v3, needs your own free key) ----------
+// Each search uses 100 of the key's 10,000 free daily units, so about 100 searches a day.
+const YT_KEY_STORE = 'myStreams.ytKey.v1';
+let search = { q: '', next: '', run: 0 }; // run = counter, so an old slow search cannot overwrite a newer one
+
+// YouTube sends titles with HTML codes (&#39; for '); turn them back into plain text.
+const plainText = (t) => new DOMParser().parseFromString(t || '', 'text/html').documentElement.textContent;
+
+function resultsMessage(text) {
+  const li = document.createElement('li');
+  const span = document.createElement('span');
+  span.className = 'msg';
+  span.textContent = text;
+  li.append(span);
+  $('resultsList').append(li);
+}
+
+async function searchYouTube(q, more) {
+  $('results').hidden = false;
+  $('btnMore').hidden = true;
+  if (!more) { $('resultsList').replaceChildren(); search = { q, next: '', run: search.run + 1 }; }
+  const run = search.run;
+
+  const key = localStorage.getItem(YT_KEY_STORE);
+  if (!key) {
+    $('resultsTitle').textContent = 'Search is not set up yet';
+    resultsMessage('Search needs your free YouTube key. Tap ••• (top right) → YouTube search key. Steps are in the guide.');
+    return;
+  }
+
+  $('resultsTitle').textContent = `Searching “${q}”…`;
+  const params = new URLSearchParams({
+    part: 'snippet', type: 'video', videoEmbeddable: 'true', // only videos that can play in this app
+    maxResults: '15', q, key,
+  });
+  if ($('qLive').checked) params.set('eventType', 'live');
+  if (more && search.next) params.set('pageToken', search.next);
+
+  try {
+    const res = await fetch('https://www.googleapis.com/youtube/v3/search?' + params);
+    const data = await res.json();
+    if (run !== search.run) return; // a newer search has started
+    if (!res.ok) throw new Error(searchErrorText(data));
+    search.next = data.nextPageToken || '';
+    const items = (data.items || []).filter((it) => it.id && it.id.videoId);
+    items.forEach(addResultRow);
+    const shown = $('resultsList').querySelectorAll('.res').length;
+    $('resultsTitle').textContent = shown ? `Results for “${q}”` : `No videos found for “${q}”`;
+    $('btnMore').hidden = !search.next || !items.length;
+  } catch (err) {
+    if (run !== search.run) return;
+    $('resultsTitle').textContent = 'Search did not work';
+    resultsMessage(err.message && err.message !== 'Failed to fetch' ? err.message : 'Could not reach YouTube. Check your signal.');
+  }
+}
+
+function searchErrorText(data) {
+  const e = (data && data.error) || {};
+  const reason = e.errors && e.errors[0] && e.errors[0].reason;
+  if (reason === 'quotaExceeded') return 'Daily search limit reached (about 100 searches a day). It resets around 3 pm Cambodia time. Pasting links still works.';
+  if (reason === 'accessNotConfigured') return 'YouTube Data API v3 is not turned on in the Google project that owns this key.';
+  if (/API key not valid/i.test(e.message || '')) return 'The YouTube key is not valid. Check it in ••• → YouTube search key.';
+  if (/referer|referrer/i.test(e.message || '')) return 'The key does not allow this website. In Google Cloud, add dychetra.github.io/* to the key\'s website restrictions.';
+  return e.message || 'Search failed.';
+}
+
+function addResultRow(item) {
+  const id = item.id.videoId;
+  const sn = item.snippet || {};
+  const title = plainText(sn.title) || 'YouTube video';
+  const li = document.createElement('li');
+
+  // Tap the row: play now (not saved).
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'res';
+  const img = document.createElement('img');
+  img.src = (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || thumbFor(id);
+  img.alt = '';
+  img.loading = 'lazy';
+  const text = document.createElement('span');
+  text.className = 'res-text';
+  const t = document.createElement('span');
+  t.className = 'res-title';
+  t.textContent = title;
+  const ch = document.createElement('span');
+  ch.className = 'res-channel';
+  ch.textContent = plainText(sn.channelTitle);
+  if (sn.liveBroadcastContent === 'live') {
+    const live = document.createElement('span');
+    live.className = 'res-live';
+    live.textContent = ' · LIVE';
+    ch.append(live);
+  }
+  text.append(t, ch);
+  row.append(img, text);
+  row.addEventListener('click', () => {
+    playNow(`https://youtu.be/${id}`, title.slice(0, 80));
+    window.scrollTo({ top: 0, behavior: 'smooth' }); // the video is at the top
+  });
+
+  // "+" saves it to your list.
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'res-save';
+  const isSaved = () => streams.some((s) => youTubeId(s.url) === id);
+  const showSaved = () => { save.textContent = isSaved() ? '✓' : '+'; save.disabled = isSaved(); };
+  save.setAttribute('aria-label', 'Save to my list');
+  save.addEventListener('click', () => {
+    if (isSaved()) return;
+    streams.push({ name: title.slice(0, 80), url: `https://youtu.be/${id}`, artwork: '' });
+    saveStreams();
+    showSaved();
+    if (yt) refreshYtNow();
+    render();
+  });
+  showSaved();
+
+  li.append(row, save);
+  $('resultsList').append(li);
+}
+
+$('btnMore').addEventListener('click', () => searchYouTube(search.q, true));
+$('btnCloseResults').addEventListener('click', () => {
+  $('results').hidden = true;
+  $('resultsList').replaceChildren();
+  search = { q: '', next: '', run: search.run + 1 };
+  $('qUrl').value = '';
+});
+
+// ---------- YouTube key (Options) ----------
+function showKeyState() {
+  const key = localStorage.getItem(YT_KEY_STORE);
+  $('keyState').textContent = key ? `Key saved on this phone (ends …${key.slice(-4)}).` : 'No key yet: search is off.';
+  $('fYtKey').value = '';
+}
+$('btnSaveKey').addEventListener('click', () => {
+  const key = $('fYtKey').value.trim();
+  if (!key) {
+    if (localStorage.getItem(YT_KEY_STORE) && confirm('Remove the saved YouTube key? Search will stop working.')) {
+      localStorage.removeItem(YT_KEY_STORE);
+    }
+    showKeyState();
+    return;
+  }
+  // Google API keys are 39 characters and start with "AIza".
+  if (!/^AIza[\w-]{35}$/.test(key)) { $('keyState').textContent = 'That does not look like a Google API key (they start with AIza and are 39 characters).'; return; }
+  localStorage.setItem(YT_KEY_STORE, key);
+  showKeyState();
 });
 
 function deleteStream(i) {
@@ -706,7 +867,7 @@ $('btnPlay').addEventListener('click', togglePlay);
 $('btnNext').addEventListener('click', next);
 $('btnPrev').addEventListener('click', prev);
 $('btnAdd').addEventListener('click', () => openEditor(-1));
-$('btnMenu').addEventListener('click', () => $('dlgMenu').showModal());
+$('btnMenu').addEventListener('click', () => { showKeyState(); $('dlgMenu').showModal(); });
 $('btnCloseVideo').addEventListener('click', stop);
 $('btnSaveVideo').addEventListener('click', saveCurrentVideo);
 

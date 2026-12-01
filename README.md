@@ -63,6 +63,25 @@ Limits set by YouTube and Apple:
 
 Starting a YouTube item stops any radio stream, and starting a radio stream closes the video.
 
+## YouTube search (needs your own free key)
+
+Type words in the top box and tap **Go** to search; tap a result to play it, **+** to save it.
+Tick **Live now only** for live broadcasts. Only videos that are allowed to play in other apps are shown.
+
+**Create the key once (on a computer, about 5 minutes):**
+1. Go to https://console.cloud.google.com and sign in with your Google account.
+2. Create a project (any name, e.g. "My Streams").
+3. **APIs & Services → Library** → search **YouTube Data API v3** → **Enable**.
+4. **APIs & Services → Credentials → Create credentials → API key**. Copy the key (starts with `AIza`).
+5. Click the key to restrict it:
+   - *Application restrictions* → **Websites** → add `https://dychetra.github.io/*`
+   - *API restrictions* → **Restrict key** → tick **YouTube Data API v3** → Save.
+6. On the iPhone: Streams → **•••** → **YouTube search key** → paste → **Save key**.
+
+The key is stored only on the phone, not on the website or in GitHub. No billing account is needed.
+Free limit: 10,000 units a day; each search page costs 100, so about **100 searches a day**.
+The limit resets at midnight US Pacific time (about 3 pm Cambodia time). Pasting links keeps working.
+
 ## 4. In the car
 
 1. Start a stream on the phone, then connect to CarPlay (cable or wireless).

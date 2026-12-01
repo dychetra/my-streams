@@ -27,18 +27,19 @@
 
   <!-- The stream list (filled in by app.js) -->
   <main>
-    <!-- YouTube video panel: shown only while a YouTube item is selected -->
-    <!-- "Play now": paste any YouTube (or stream) link and it plays at once, without saving -->
+    <!-- Top box: type words to search YouTube, or paste a link to play it at once (not saved) -->
     <form id="quickForm" class="quick" autocomplete="off">
-      <input id="qUrl" type="text" inputmode="url" placeholder="Paste a YouTube link to play now" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <input id="qUrl" type="search" enterkeyhint="search" placeholder="Search YouTube or paste a link" autocapitalize="off" autocorrect="off" spellcheck="false">
       <button type="button" id="qPaste">Paste</button>
-      <button type="submit" class="primary">Play</button>
+      <button type="submit" class="primary">Go</button>
     </form>
     <p class="quick-foot">
-      <a href="https://www.youtube.com/" target="_blank" rel="noopener">Find a video on YouTube</a> → Share → Copy link → come back → Paste
+      <label class="live"><input type="checkbox" id="qLive"> Live now only</label>
+      · <a href="https://www.youtube.com/" target="_blank" rel="noopener">Open YouTube</a>
     </p>
     <p id="qWarn" class="warn" hidden></p>
 
+    <!-- YouTube video panel: shown only while a YouTube item is selected -->
     <section id="videoBox" hidden>
       <div class="video-wrap"><div id="ytPlayer"></div></div>
       <div class="video-buttons">
@@ -46,6 +47,17 @@
         <button id="btnCloseVideo" type="button">Close video</button>
       </div>
     </section>
+
+    <!-- YouTube search results -->
+    <section id="results" hidden>
+      <div class="results-head">
+        <span id="resultsTitle"></span>
+        <button type="button" id="btnCloseResults" aria-label="Close search results">✕</button>
+      </div>
+      <ul id="resultsList"></ul>
+      <button type="button" id="btnMore" class="wide" hidden>More results</button>
+    </section>
+
     <ul id="list"></ul>
     <p id="empty" hidden>No streams yet. Tap <b>+ Add</b> to add one.</p>
   </main>
@@ -102,6 +114,13 @@
   <dialog id="dlgMenu">
     <form method="dialog">
       <h2>Options</h2>
+      <!-- Your YouTube key is kept only on this phone, never on the website -->
+      <label>YouTube search key
+        <input id="fYtKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AIza…">
+      </label>
+      <p id="keyState" class="hint"></p>
+      <button type="button" id="btnSaveKey" class="wide">Save key</button>
+      <hr>
       <button type="button" id="btnExport" class="wide">Back up list (download .json)</button>
       <button type="button" id="btnImport" class="wide">Restore list from .json</button>
       <input type="file" id="fileImport" accept="application/json,.json" hidden>

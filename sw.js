@@ -1,7 +1,7 @@
 // Service worker: keeps a copy of the app's own files so it opens quickly
 // even on a weak signal. It never touches the audio streams themselves.
 
-const CACHE = 'mystreams-v5';
+const CACHE = 'mystreams-v6';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
