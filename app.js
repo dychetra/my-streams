@@ -64,6 +64,7 @@ function cleanList(data) {
       name: String(s.name || s.url).trim().slice(0, 80),
       url: s.url.trim(),
       artwork: typeof s.artwork === 'string' ? s.artwork.trim() : '',
+      ...(s.web === true ? { web: true } : {}), // website shortcut (opens in Safari)
     }));
 }
 
@@ -97,7 +98,9 @@ function render() {
     name.textContent = s.name;
     const kind = document.createElement('span');
     kind.className = 'kind';
-    kind.textContent = streamType(s.url) + (i === current && wantPlaying ? ' · playing' : '');
+    kind.textContent = s.web
+      ? 'Website · opens in Safari'
+      : streamType(s.url) + (i === current && wantPlaying ? ' · playing' : '');
     row.append(name, kind);
 
     const edit = document.createElement('button');
@@ -179,10 +182,19 @@ function attachSource(url) {
 // Play an item from your list.
 function playStream(i) {
   if (!streams[i]) return;
+  if (streams[i].web) { openWebsite(streams[i]); return; }
   current = i;
   tempItem = null;
   localStorage.setItem(LAST_KEY, String(i));
   startCurrent();
+}
+
+// Website shortcut: open the page in Safari (for channels that only play on their own site).
+// Pauses our own audio/video first so the two do not play over each other.
+function openWebsite(s) {
+  if (wantPlaying) pause();
+  window.open(s.url, '_blank', 'noopener');
+  setStatus(`Opened “${s.name}” in Safari`);
 }
 
 // "Play now": play a link without adding it to your list.
@@ -266,9 +278,19 @@ function stop() {
 }
 
 const togglePlay = () => (wantPlaying ? pause() : resume());
-// From a "Play now" item, next goes to the top of your list and previous to the bottom.
-const next = () => { if (streams.length) playStream(current < 0 ? 0 : (current + 1) % streams.length); };
-const prev = () => { if (streams.length) playStream(current < 0 ? streams.length - 1 : (current - 1 + streams.length) % streams.length); };
+// Next / previous move through your list but SKIP website shortcuts, so the
+// steering-wheel buttons never suddenly open Safari while you drive.
+// From a "Play now" item, next starts at the top of the list and previous at the bottom.
+function stepTo(dir) {
+  const n = streams.length;
+  let i = current < 0 ? (dir > 0 ? -1 : n) : current;
+  for (let k = 0; k < n; k++) {
+    i = (i + dir + n) % n;
+    if (!streams[i].web) { playStream(i); return; }
+  }
+}
+const next = () => stepTo(1);
+const prev = () => stepTo(-1);
 
 function handlePlayError(err) {
   if (err && err.name === 'AbortError') return; // a newer stream replaced this one: harmless
@@ -544,19 +566,22 @@ function openEditor(i) {
   $('fName').value = s.name;
   $('fUrl').value = s.url;
   $('fArt').value = s.artwork || '';
+  $('fWeb').checked = !!s.web;
   $('fWarn').textContent = '';
   $('btnDelete').hidden = i < 0;
   $('dlgEdit').showModal();
 }
 
-// The iPhone blocks http:// audio inside an https:// app, so only https is accepted.
-function checkUrl(text, optional) {
+// The iPhone blocks http:// audio inside an https:// app, so only https is accepted
+// for streams. Website shortcuts open in Safari, so any web page is fine for them.
+function checkUrl(text, optional, web) {
   if (!text) return optional ? '' : 'Enter the stream address.';
   let u;
   try { u = new URL(text); } catch { return 'That is not a valid web address.'; }
+  if (web) return /^https?:$/.test(u.protocol) ? '' : 'The address must start with https://';
   if (u.protocol === 'http:') return 'Use the https:// version of this address. The iPhone blocks http:// audio inside this app.';
   if (u.protocol !== 'https:') return 'The address must start with https://';
-  if (!optional && isYouTubeHost(text) && !youTubeTarget(text)) return NOT_A_VIDEO;
+  if (!optional && isYouTubeHost(text) && !youTubeTarget(text)) return NOT_A_VIDEO + ' Or tick "Website shortcut" to open it in Safari.';
   return '';
 }
 
@@ -578,10 +603,12 @@ $('formEdit').addEventListener('submit', (e) => {
   const name = $('fName').value.trim();
   const url = withScheme($('fUrl').value.trim());
   const artwork = withScheme($('fArt').value.trim());
-  const problem = checkUrl(url, false) || checkUrl(artwork, true);
+  const web = $('fWeb').checked;
+  const problem = checkUrl(url, false, web) || checkUrl(artwork, true);
   if (problem) { e.preventDefault(); $('fWarn').textContent = problem; return; }
 
   const item = { name: (name || url).slice(0, 80), url, artwork };
+  if (web) item.web = true;
   if (editingIndex < 0) streams.push(item);
   else streams[editingIndex] = item;
   saveStreams();
@@ -609,8 +636,8 @@ $('fUrl').addEventListener('paste', () => setTimeout(linkChanged, 0));
 // When a YouTube link is entered: check it, and fill in the video's title as the name.
 async function linkChanged() {
   const url = withScheme($('fUrl').value.trim());
-  $('fWarn').textContent = checkUrl(url, false);
-  if (!youTubeTarget(url) || $('fName').value.trim()) return;
+  $('fWarn').textContent = checkUrl(url, false, $('fWeb').checked);
+  if ($('fWeb').checked || !youTubeTarget(url) || $('fName').value.trim()) return;
   const title = await fetchYouTubeTitle(url);
   if (title && !$('fName').value.trim()) $('fName').value = title;
 }
@@ -875,9 +902,15 @@ $('btnSaveVideo').addEventListener('click', saveCurrentVideo);
   setupMediaKeys();
   await loadStreams();
   const last = parseInt(localStorage.getItem(LAST_KEY), 10);
-  if (streams[last]) { current = last; updateMediaSession(); }
+  if (streams[last] && !streams[last].web) { current = last; updateMediaSession(); }
   setStatus(current >= 0 ? 'Ready. Tap ▶ to play.' : 'Idle');
   render();
   // Register the service worker (works only over https or on localhost).
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
+
+// Ticking or unticking "Website shortcut" re-checks the address straight away.
+$('fWeb').addEventListener('change', () => {
+  const url = withScheme($('fUrl').value.trim());
+  $('fWarn').textContent = url ? checkUrl(url, false, $('fWeb').checked) : '';
+});

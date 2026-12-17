@@ -82,6 +82,13 @@ The key is stored only on the phone, not on the website or in GitHub. No billing
 Free limit: 10,000 units a day; each search page costs 100, so about **100 searches a day**.
 The limit resets at midnight US Pacific time (about 3 pm Cambodia time). Pasting links keeps working.
 
+## Website shortcuts (TV channel pages)
+
+Some TV channels (for example Channel 3 at `https://ch3plus.com/live`) only play on their own website.
+Add them with **+ Add**, paste the page address, and tick **Website shortcut**. Tapping the item pauses
+anything playing in Streams and opens the page in Safari. **Next / Previous** (and the steering-wheel
+buttons) skip website shortcuts, so Safari never opens by itself while you drive.
+
 ## 4. In the car
 
 1. Start a stream on the phone, then connect to CarPlay (cable or wireless).
